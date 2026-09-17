@@ -6,47 +6,66 @@ fastLength = input.int(9, "EMA rapide", minval=1)
 slowLength = input.int(21, "EMA lente", minval=2)
 trendLength = input.int(200, "EMA tendance", minval=20)
 signalMode = input.string("Sniper", "Mode signaux", options=["Simple", "Normal", "Sniper", "Sniper Reversal"])
-useTrendFilter = input.bool(true, "Filtrer avec EMA tendance")
-useSlopeFilter = input.bool(false, "Confirmer la pente EMA 21")
+useTrendFilter = input.bool(true, "Filtrer avec EMA tendance", tooltip="Normal et Sniper : tous les signaux. Simple : rebonds uniquement, croisements libres. Sniper Reversal : filtre ignore pour permettre les retournements.")
+useSlopeFilter = input.bool(false, "Confirmer la pente EMA lente (Normal)")
 slopeLookback = input.int(3, "Pente (bougies)", minval=1)
 cooldownBars = input.int(10, "Pause entre signaux (bougies)", minval=0)
-confirmNextCandle = input.bool(true, "Confirmer sur la bougie suivante")
+confirmNextCandle = input.bool(true, "Confirmer les croisements sur la bougie suivante", tooltip="Simple, Normal et Sniper : confirmation du croisement une bougie plus tard. Les rebonds et retournements ont leur propre confirmation a la cloture.")
 usePullbackSignals = input.bool(true, "Signaux de rebond EMA")
 pullbackTolerancePct = input.float(0.15, "Tolerance rebond EMA (%)", minval=0.05, step=0.05)
-minEmaGapPct = input.float(0.02, "Ecart minimum EMA 9/21 (%)", minval=0, step=0.01)
-useRsiFilter = input.bool(true, "Filtrer avec RSI 50")
+minEmaGapPct = input.float(0.02, "Ecart minimum EMA rapide/lente (%)", minval=0, step=0.01)
+useRsiFilter = input.bool(true, "Filtrer avec RSI 50 (Normal)")
 rsiLength = input.int(14, "RSI longueur", minval=2)
+rsiOverbought = input.float(70, "RSI surachat", minval=50, maxval=100, step=1)
+rsiOversold = input.float(30, "RSI survente", minval=0, maxval=50, step=1)
 reversalLookback = input.int(15, "Reversal : recherche du creux", minval=5)
 reversalMaxBars = input.int(6, "Reversal : bougies depuis le creux", minval=1)
 reversalRsiMin = input.float(48, "Reversal : RSI minimum", minval=30, maxval=60, step=1)
-reversalMaxDistancePct = input.float(0.30, "Reversal : distance max EMA 21 (%)", minval=0.05, step=0.05)
+reversalMaxDistancePct = input.float(0.30, "Reversal : distance max EMA lente (%)", minval=0.05, step=0.05)
+diLength = input.int(14, "Sniper : longueur DI", minval=1)
+adxSmoothing = input.int(14, "Sniper : lissage ADX", minval=1)
+sniperMinAdx = input.float(20, "Sniper : ADX minimum", minval=0, maxval=100)
+sniperRsiBuy = input.float(55, "Sniper : RSI minimum BUY", minval=50, maxval=100)
+sniperRsiSell = input.float(45, "Sniper : RSI maximum SELL", minval=0, maxval=50)
+sniperMinGapPct = input.float(0.05, "Sniper : ecart minimum EMA (%)", minval=0, step=0.01)
 showBackground = input.bool(false, "Colorer la tendance")
 showPanel = input.bool(true, "Afficher le tableau")
+
+if barstate.isfirst
+    if fastLength >= slowLength
+        runtime.error("La periode EMA rapide doit etre inferieure a la periode EMA lente.")
+    if rsiOversold >= rsiOverbought
+        runtime.error("Le seuil RSI de survente doit etre inferieur au seuil de surachat.")
+    if reversalMaxBars >= reversalLookback
+        runtime.error("Reversal : le delai maximum doit etre inferieur a la fenetre de recherche.")
 
 // Moyennes mobiles
 emaFast = ta.ema(close, fastLength)
 emaSlow = ta.ema(close, slowLength)
 emaTrend = ta.ema(close, trendLength)
 rsiValue = ta.rsi(close, rsiLength)
-[diPlus, diMinus, adxValue] = ta.dmi(14, 14)
+[diPlus, diMinus, adxValue] = ta.dmi(diLength, adxSmoothing)
 
 // Signal uniquement a la cloture de la bougie : aucun repaint intrabar.
-rawBuyCross = barstate.isconfirmed and ta.crossover(emaFast, emaSlow)
-rawSellCross = barstate.isconfirmed and ta.crossunder(emaFast, emaSlow)
+// Calculer les croisements a chaque execution ; filtrer la cloture a la sortie.
+rawBuyCross = ta.crossover(emaFast, emaSlow)
+rawSellCross = ta.crossunder(emaFast, emaSlow)
 trendBuyOk = not useTrendFilter or close > emaTrend
 trendSellOk = not useTrendFilter or close < emaTrend
 slopeBuyOk = not useSlopeFilter or emaSlow > emaSlow[slopeLookback]
 slopeSellOk = not useSlopeFilter or emaSlow < emaSlow[slopeLookback]
 var int lastSignalBar = na
+var int lastSignalDirection = 0
+// N bougies completes sans signal apres le dernier signal (N=0 : suivante autorisee).
 cooldownOk = na(lastSignalBar) or bar_index - lastSignalBar > cooldownBars
-buyTrigger = confirmNextCandle ? rawBuyCross[1] and close > open and close > emaFast : rawBuyCross
-sellTrigger = confirmNextCandle ? rawSellCross[1] and close < open and close < emaFast : rawSellCross
+buyTrigger = confirmNextCandle ? rawBuyCross[1] and emaFast > emaSlow and close > open and close > emaFast : rawBuyCross
+sellTrigger = confirmNextCandle ? rawSellCross[1] and emaFast < emaSlow and close < open and close < emaFast : rawSellCross
 
 pullbackTolerance = pullbackTolerancePct / 100
 emaGapPct = close != 0 ? math.abs(emaFast - emaSlow) / close * 100 : 0
 emaGapOk = emaGapPct >= minEmaGapPct
-upTrend = close > emaTrend and emaFast > emaSlow
-downTrend = close < emaTrend and emaFast < emaSlow
+upTrend = trendBuyOk and emaFast > emaSlow
+downTrend = trendSellOk and emaFast < emaSlow
 buyPullback = usePullbackSignals and upTrend and low <= emaSlow * (1 + pullbackTolerance) and close > emaFast and close > open and close > high[1]
 sellPullback = usePullbackSignals and downTrend and high >= emaSlow * (1 - pullbackTolerance) and close < emaFast and close < open and close < low[1]
 buyRsiOk = not useRsiFilter or rsiValue > 50
@@ -56,16 +75,18 @@ normalBuySignal = (buyTrigger or buyPullback) and trendBuyOk and slopeBuyOk and 
 normalSellSignal = (sellTrigger or sellPullback) and trendSellOk and slopeSellOk and sellRsiOk and emaGapOk and cooldownOk
 
 // Mode sniper : une configuration rare, alignee et confirmee par momentum.
-sniperGapOk = emaGapPct >= math.max(minEmaGapPct, 0.05)
-sniperBuyOk = trendBuyOk and close > emaTrend and emaSlow > emaSlow[slopeLookback] and rsiValue >= 55 and diPlus > diMinus and adxValue >= 20 and close > high[1] and sniperGapOk
-sniperSellOk = trendSellOk and close < emaTrend and emaSlow < emaSlow[slopeLookback] and rsiValue <= 45 and diMinus > diPlus and adxValue >= 20 and close < low[1] and sniperGapOk
+// En Sniper, pente, RSI et DMI restent obligatoires ; le filtre EMA tendance est optionnel.
+sniperGapOk = emaGapPct >= math.max(minEmaGapPct, sniperMinGapPct)
+sniperBuyOk = trendBuyOk and emaSlow > emaSlow[slopeLookback] and rsiValue >= sniperRsiBuy and diPlus > diMinus and adxValue >= sniperMinAdx and close > high[1] and sniperGapOk
+sniperSellOk = trendSellOk and emaSlow < emaSlow[slopeLookback] and rsiValue <= sniperRsiSell and diMinus > diPlus and adxValue >= sniperMinAdx and close < low[1] and sniperGapOk
 
 // Mode Sniper Reversal : entree precoce apres un creux confirme par le prix.
-// Il n'exige pas encore EMA 9 > EMA 21 ni prix > EMA 200, contrairement au Sniper de tendance.
+// Il n'exige ni alignement EMA rapide/lente ni filtre EMA tendance.
 barsFromRecentLow = math.abs(ta.lowestbars(low, reversalLookback))
 barsFromRecentHigh = math.abs(ta.highestbars(high, reversalLookback))
-recentLowOk = barsFromRecentLow <= reversalMaxBars
-recentHighOk = barsFromRecentHigh <= reversalMaxBars
+// Le creux/sommet doit preceder la bougie de signal ; ce ne sont pas des pivots futurs.
+recentLowOk = bar_index >= reversalLookback - 1 and barsFromRecentLow >= 1 and barsFromRecentLow <= reversalMaxBars
+recentHighOk = bar_index >= reversalLookback - 1 and barsFromRecentHigh >= 1 and barsFromRecentHigh <= reversalMaxBars
 reversalDistancePct = close != 0 ? math.abs(close - emaSlow) / close * 100 : 0
 reversalDistanceOk = reversalDistancePct <= reversalMaxDistancePct
 earlyBullMomentum = close > open and close > high[1] and close > emaFast and emaFast > emaFast[1] and rsiValue >= reversalRsiMin and rsiValue > rsiValue[1]
@@ -73,16 +94,17 @@ earlyBearMomentum = close < open and close < low[1] and close < emaFast and emaF
 reversalBuySetup = barstate.isconfirmed and recentLowOk and reversalDistanceOk and earlyBullMomentum
 reversalSellSetup = barstate.isconfirmed and recentHighOk and reversalDistanceOk and earlyBearMomentum
 // Un seul signal au premier instant ou toutes les confirmations deviennent vraies.
-reversalBuySignal = reversalBuySetup and not reversalBuySetup[1] and cooldownOk
-reversalSellSignal = reversalSellSetup and not reversalSellSetup[1] and cooldownOk
+reversalBuySignal = reversalBuySetup and not nz(reversalBuySetup[1], false) and cooldownOk
+reversalSellSignal = reversalSellSetup and not nz(reversalSellSetup[1], false) and cooldownOk
 
-simpleBuySignal = (rawBuyCross or buyPullback) and cooldownOk
-simpleSellSignal = (rawSellCross or sellPullback) and cooldownOk
-buySignal = signalMode == "Simple" ? simpleBuySignal : signalMode == "Sniper" ? (buyTrigger or buyPullback) and sniperBuyOk and cooldownOk : signalMode == "Sniper Reversal" ? reversalBuySignal : normalBuySignal
-sellSignal = signalMode == "Simple" ? simpleSellSignal : signalMode == "Sniper" ? (sellTrigger or sellPullback) and sniperSellOk and cooldownOk : signalMode == "Sniper Reversal" ? reversalSellSignal : normalSellSignal
+simpleBuySignal = (buyTrigger or buyPullback) and cooldownOk
+simpleSellSignal = (sellTrigger or sellPullback) and cooldownOk
+buySignal = barstate.isconfirmed and (signalMode == "Simple" ? simpleBuySignal : signalMode == "Sniper" ? (buyTrigger or buyPullback) and sniperBuyOk and cooldownOk : signalMode == "Sniper Reversal" ? reversalBuySignal : normalBuySignal)
+sellSignal = barstate.isconfirmed and (signalMode == "Simple" ? simpleSellSignal : signalMode == "Sniper" ? (sellTrigger or sellPullback) and sniperSellOk and cooldownOk : signalMode == "Sniper Reversal" ? reversalSellSignal : normalSellSignal)
 
 if buySignal or sellSignal
     lastSignalBar := bar_index
+    lastSignalDirection := buySignal ? 1 : -1
 
 plot(emaFast, "EMA rapide", color=color.aqua, linewidth=2)
 plot(emaSlow, "EMA lente", color=color.orange, linewidth=2)
@@ -99,7 +121,7 @@ alertcondition(buySignal, title="BUY EMA/Reversal", message="BUY confirme par le
 alertcondition(sellSignal, title="SELL EMA/Reversal", message="SELL confirme par le mode actif sur {{ticker}} ({{interval}})")
 
 // Tableau simple : cet indicateur ne gere pas de positions ni de backtest.
-var table panel = table.new(position.top_right, 2, 9,
+var table panel = table.new(position.top_right, 2, 13,
      bgcolor=color.new(color.black, 82), border_width=1,
      border_color=color.new(color.gray, 40))
 
@@ -109,25 +131,37 @@ if showPanel and barstate.islast
     trendColor = trendBull ? color.lime : color.red
     signalText = buySignal ? "BUY" : sellSignal ? "SELL" : "Attente"
     signalColor = buySignal ? color.lime : sellSignal ? color.red : color.gray
+    rsiState = rsiValue >= rsiOverbought ? "Surachat" : rsiValue <= rsiOversold ? "Survente" : rsiValue > 50 ? "Bullish" : "Bearish"
+    rsiStateColor = rsiValue >= rsiOverbought ? color.orange : rsiValue <= rsiOversold ? color.aqua : rsiValue > 50 ? color.lime : color.red
 
     table.cell(panel, 0, 0, "EMA Simple", text_color=color.white, bgcolor=color.new(color.blue, 55))
     table.cell(panel, 1, 0, syminfo.ticker, text_color=color.white, bgcolor=color.new(color.blue, 55))
     table.cell(panel, 0, 1, "Timeframe", text_color=color.white)
-    table.cell(panel, 1, 1, timeframe.period == "1" ? "1M OK" : timeframe.period, text_color=timeframe.period == "1" ? color.lime : color.orange)
+    table.cell(panel, 1, 1, timeframe.period, text_color=color.white)
     table.cell(panel, 0, 2, "Tendance", text_color=color.white)
     table.cell(panel, 1, 2, trendText, text_color=trendColor)
     table.cell(panel, 0, 3, "Signal", text_color=color.white)
     table.cell(panel, 1, 3, signalText, text_color=signalColor)
-    table.cell(panel, 0, 4, "EMA 9", text_color=color.white)
+    table.cell(panel, 0, 4, "EMA " + str.tostring(fastLength), text_color=color.white)
     table.cell(panel, 1, 4, str.tostring(emaFast, format.mintick), text_color=color.aqua)
-    table.cell(panel, 0, 5, "EMA 21", text_color=color.white)
+    table.cell(panel, 0, 5, "EMA " + str.tostring(slowLength), text_color=color.white)
     table.cell(panel, 1, 5, str.tostring(emaSlow, format.mintick), text_color=color.orange)
     table.cell(panel, 0, 6, "Ecart EMA", text_color=color.white)
     table.cell(panel, 1, 6, str.tostring(emaGapPct, "#.###") + "%", text_color=emaGapOk ? color.lime : color.gray)
     table.cell(panel, 0, 7, "RSI", text_color=color.white)
-    table.cell(panel, 1, 7, str.tostring(rsiValue, "#.0"), text_color=color.white)
-    table.cell(panel, 0, 8, "Mode", text_color=color.white)
-    table.cell(panel, 1, 8, signalMode, text_color=signalMode == "Sniper" or signalMode == "Sniper Reversal" ? color.yellow : color.gray)
+    table.cell(panel, 1, 7, str.tostring(rsiValue, "#.0") + " - " + rsiState, text_color=rsiStateColor)
+    table.cell(panel, 0, 8, "Seuils RSI", text_color=color.white)
+    table.cell(panel, 1, 8, str.tostring(rsiOversold, "#.0") + " / " + str.tostring(rsiOverbought, "#.0"), text_color=color.gray)
+    table.cell(panel, 0, 9, "Mode", text_color=color.white)
+    table.cell(panel, 1, 9, signalMode, text_color=signalMode == "Sniper" or signalMode == "Sniper Reversal" ? color.yellow : color.gray)
+    table.cell(panel, 0, 10, "ADX", text_color=color.white)
+    table.cell(panel, 1, 10, str.tostring(adxValue, "#.0"), text_color=adxValue >= sniperMinAdx ? color.lime : color.gray)
+    table.cell(panel, 0, 11, "Dernier signal", text_color=color.white)
+    lastSignalText = na(lastSignalBar) ? "Aucun" : (lastSignalDirection == 1 ? "BUY" : "SELL") + " / " + str.tostring(bar_index - lastSignalBar) + " bougies"
+    table.cell(panel, 1, 11, lastSignalText, text_color=lastSignalDirection == 1 ? color.lime : lastSignalDirection == -1 ? color.red : color.gray)
+    table.cell(panel, 0, 12, "Prochain signal dans", text_color=color.white)
+    remainingBars = na(lastSignalBar) ? 0 : math.max(0, cooldownBars + 1 - (bar_index - lastSignalBar))
+    table.cell(panel, 1, 12, str.tostring(remainingBars) + " bougies", text_color=color.gray)
 
 if not showPanel and barstate.islast
-    table.clear(panel, 0, 0, 1, 8)
+    table.clear(panel, 0, 0, 1, 12)
