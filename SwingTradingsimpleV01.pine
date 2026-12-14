@@ -10,7 +10,8 @@ useTrendFilter = input.bool(true, "Filtrer avec EMA tendance", tooltip="Normal e
 useSlopeFilter = input.bool(false, "Confirmer la pente EMA lente (Normal)")
 slopeLookback = input.int(3, "Pente (bougies)", minval=1)
 cooldownBars = input.int(10, "Pause entre signaux (bougies)", minval=0)
-confirmNextCandle = input.bool(true, "Confirmer les croisements sur la bougie suivante", tooltip="Simple, Normal et Sniper : confirmation du croisement une bougie plus tard. Les rebonds et retournements ont leur propre confirmation a la cloture.")
+confirmNextCandle = input.bool(true, "Attendre une bougie apres le croisement", tooltip="Simple, Normal et Sniper : attendre au moins une bougie avant confirmation. Les rebonds et retournements ont leur propre confirmation a la cloture.")
+crossWindowBars = input.int(5, "Delai maximum apres croisement (bougies)", minval=1, maxval=100, tooltip="Le croisement reste candidat jusqu'a N bougies apres son apparition, en attendant les filtres. 1 retrouve la fenetre precedente avec confirmation active. En 1D, 5 bougies correspondent a 5 jours de cotation.")
 usePullbackSignals = input.bool(true, "Signaux de rebond EMA")
 pullbackTolerancePct = input.float(0.15, "Tolerance rebond EMA (%)", minval=0.05, step=0.05)
 minEmaGapPct = input.float(0.02, "Ecart minimum EMA rapide/lente (%)", minval=0, step=0.01)
@@ -58,8 +59,24 @@ var int lastSignalBar = na
 var int lastSignalDirection = 0
 // N bougies completes sans signal apres le dernier signal (N=0 : suivante autorisee).
 cooldownOk = na(lastSignalBar) or bar_index - lastSignalBar > cooldownBars
-buyTrigger = confirmNextCandle ? rawBuyCross[1] and emaFast > emaSlow and close > open and close > emaFast : rawBuyCross
-sellTrigger = confirmNextCandle ? rawSellCross[1] and emaFast < emaSlow and close < open and close < emaFast : rawSellCross
+// Memoriser uniquement les croisements clotures. Un croisement oppose remplace le candidat.
+var int pendingCrossBar = na
+var int pendingCrossDirection = 0
+if barstate.isconfirmed
+    if rawBuyCross or rawSellCross
+        pendingCrossBar := bar_index
+        pendingCrossDirection := rawBuyCross ? 1 : -1
+    else if not na(pendingCrossBar) and bar_index - pendingCrossBar > crossWindowBars
+        pendingCrossBar := na
+        pendingCrossDirection := 0
+
+crossAge = na(pendingCrossBar) ? -1 : bar_index - pendingCrossBar
+crossWindowOk = crossAge >= (confirmNextCandle ? 1 : 0) and crossAge <= crossWindowBars
+buyCrossPending = crossWindowOk and pendingCrossDirection == 1 and emaFast > emaSlow
+sellCrossPending = crossWindowOk and pendingCrossDirection == -1 and emaFast < emaSlow
+// Sans attente, conserver le croisement immediat ; les confirmations differees exigent le momentum.
+buyTrigger = buyCrossPending and (not confirmNextCandle and crossAge == 0 or close > open and close > emaFast)
+sellTrigger = sellCrossPending and (not confirmNextCandle and crossAge == 0 or close < open and close < emaFast)
 
 pullbackTolerance = pullbackTolerancePct / 100
 emaGapPct = close != 0 ? math.abs(emaFast - emaSlow) / close * 100 : 0
@@ -105,10 +122,24 @@ sellSignal = barstate.isconfirmed and (signalMode == "Simple" ? simpleSellSignal
 if buySignal or sellSignal
     lastSignalBar := bar_index
     lastSignalDirection := buySignal ? 1 : -1
+    // Un signal consomme le candidat, y compris si un rebond l'a declenche.
+    pendingCrossBar := na
+    pendingCrossDirection := 0
 
 plot(emaFast, "EMA rapide", color=color.aqua, linewidth=2)
 plot(emaSlow, "EMA lente", color=color.orange, linewidth=2)
 plot(emaTrend, "EMA tendance", color=color.purple, linewidth=2)
+
+// Diagnostic historique : survoler une bougie dans la fenetre de donnees (1=OK, 0=bloque).
+plot(sellTrigger or sellPullback ? 1 : 0, "SELL Sniper : declencheur", display=display.data_window)
+plot(trendSellOk ? 1 : 0, "SELL Sniper : filtre tendance", display=display.data_window)
+plot(emaSlow < emaSlow[slopeLookback] ? 1 : 0, "SELL Sniper : pente", display=display.data_window)
+plot(rsiValue <= sniperRsiSell ? 1 : 0, "SELL Sniper : RSI", display=display.data_window)
+plot(diMinus > diPlus ? 1 : 0, "SELL Sniper : DI", display=display.data_window)
+plot(adxValue >= sniperMinAdx ? 1 : 0, "SELL Sniper : ADX", display=display.data_window)
+plot(close < low[1] ? 1 : 0, "SELL Sniper : cassure plus bas precedent", display=display.data_window)
+plot(sniperGapOk ? 1 : 0, "SELL Sniper : ecart EMA", display=display.data_window)
+plot(cooldownOk ? 1 : 0, "SELL Sniper : pause terminee", display=display.data_window)
 
 bgcolor(showBackground ? emaFast > emaSlow ? color.new(color.green, 92) : color.new(color.red, 92) : na)
 
@@ -159,7 +190,7 @@ if showPanel and barstate.islast
     table.cell(panel, 0, 11, "Dernier signal", text_color=color.white)
     lastSignalText = na(lastSignalBar) ? "Aucun" : (lastSignalDirection == 1 ? "BUY" : "SELL") + " / " + str.tostring(bar_index - lastSignalBar) + " bougies"
     table.cell(panel, 1, 11, lastSignalText, text_color=lastSignalDirection == 1 ? color.lime : lastSignalDirection == -1 ? color.red : color.gray)
-    table.cell(panel, 0, 12, "Prochain signal dans", text_color=color.white)
+    table.cell(panel, 0, 12, "Fin de pause dans", text_color=color.white)
     remainingBars = na(lastSignalBar) ? 0 : math.max(0, cooldownBars + 1 - (bar_index - lastSignalBar))
     table.cell(panel, 1, 12, str.tostring(remainingBars) + " bougies", text_color=color.gray)
 
